@@ -1,9 +1,9 @@
 // Service worker for the web/iPad version: makes the app work offline.
 // Not used inside the Android app (app.js only registers it in a normal browser).
 //
-// 20261208-152537 is replaced with a timestamp by tools/build-web.ps1, so every published build
+// 20261208-180153 is replaced with a timestamp by tools/build-web.ps1, so every published build
 // gets a fresh cache and old files are cleaned up automatically.
-const CACHE = 'nini-secret-santa-20261208-152537';
+const CACHE = 'nini-secret-santa-20261208-180153';
 
 const ASSETS = [
   './',

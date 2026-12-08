@@ -296,7 +296,7 @@
   function openOverlay(content, opts = {}) {
     const kind = opts.kind || 'dialog';
     const backdrop = h('div', { class: `overlay overlay-${kind}` });
-    const panel = h('div', { class: `panel panel-${kind}`, role: 'dialog' }, content);
+    const panel = h('div', { class: `panel panel-${kind}` + (opts.panelClass ? ' ' + opts.panelClass : ''), role: 'dialog' }, content);
     backdrop.appendChild(panel);
     const entry = {
       dismissable: opts.dismissable !== false,
@@ -851,6 +851,8 @@
     app.appendChild(renderShell());
 
     const next = app.querySelector('.content');
+    const wrap = app.querySelector('.wheel-wrap');
+    if (wrap && wrap.__fit) wrap.__fit();
     if (next) next.scrollTop = keepScroll;
     lastRenderedTab = state.tab;
   }
@@ -955,11 +957,14 @@
     state.spin.selectedId = '';
   }
 
+  // The wheel sits on top, centred, with the selector and SPIN button below it.
+  // This is only a first guess; fitWheel() then measures the real free space on screen
+  // (browser toolbars, safe areas and all) and grows or shrinks the wheel to fill it exactly.
+  const WHEEL_MIN = 220, WHEEL_MAX = 760;
   function wheelSize() {
     const w = window.innerWidth, hgt = window.innerHeight;
-    const wide = w >= 720;
-    const s = wide ? Math.min(w * 0.42, hgt * 0.62, 420) : Math.min(w * 0.8, hgt * 0.4, 380);
-    return Math.max(200, Math.round(s));
+    const s = Math.min(w - 48, hgt - (w >= 600 ? 360 : 440), WHEEL_MAX);
+    return Math.max(WHEEL_MIN, Math.round(s));
   }
 
   function drawWheel(canvas, size) {
@@ -1047,6 +1052,13 @@
     const setOpen = v => {
       open = v;
       arrow.textContent = open ? '▲' : '▼';
+      if (open) {
+        // The selector sits low on the screen, under the wheel: open the list upwards
+        // (over the wheel) when there isn't room for it below.
+        const r = input.getBoundingClientRect();
+        const below = window.innerHeight - r.bottom - 80;
+        list.classList.toggle('up', below < 240 && r.top > below);
+      }
       updateList();
     };
     const filtered = () => {
@@ -1109,8 +1121,32 @@
     const canvas = h('canvas', { class: 'wheel-canvas' });
     drawWheel(canvas, size);
     canvas.style.transform = `rotate(${s.rotation}deg)`;
-    const wheelWrap = h('div', { class: 'wheel-wrap', style: { width: size + 'px', height: size + 'px' } },
-      h('div', { class: 'wheel-pointer' }), canvas, hub);
+    const wheelWrap = h('div', { class: 'wheel-wrap' }, h('div', { class: 'wheel-pointer' }), canvas, hub);
+    const setWheelSize = n => {
+      drawWheel(canvas, n);
+      wheelWrap.style.width = wheelWrap.style.height = n + 'px';
+      wheelWrap.style.setProperty('--ws', n + 'px'); // hub text and pointer scale with the wheel
+    };
+    setWheelSize(size);
+    // Called after the page is on screen: make the wheel exactly fill the free height.
+    wheelWrap.__fit = () => {
+      const content = wheelWrap.closest('.content');
+      const page = wheelWrap.closest('.spin-page');
+      if (!content || !page) return;
+      const cs = getComputedStyle(content);
+      const inner = content.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      // Measure the parts (the page itself stretches to fill the screen, so its height says nothing).
+      const statsEl = page.firstElementChild;
+      const controls = page.querySelector('.spin-controls');
+      // The counters are hidden in landscape (CSS); then they take no space.
+      const statsH = statsEl.offsetHeight ? statsEl.offsetHeight + parseFloat(getComputedStyle(statsEl).marginBottom) : 0;
+      const used = statsH + wheelWrap.parentElement.offsetHeight + 12 + controls.offsetHeight + 4;
+      const free = inner - used;
+      const cur = wheelWrap.offsetWidth;
+      const maxW = page.clientWidth - 40; // leave room for the gold rim
+      const next = Math.max(WHEEL_MIN, Math.min(Math.round(cur + free), maxW, WHEEL_MAX));
+      if (Math.abs(next - cur) >= 4) setWheelSize(next);
+    };
 
     let askingAge = false;
     const doSpin = async (dir) => {
@@ -1141,7 +1177,9 @@
       stats,
       h('div', { class: 'spin-layout' },
         h('div', { class: 'spin-wheel-col' }, wheelWrap),
-        h('div', { class: 'spin-controls' }, combo, ready, spinBtn,
+        h('div', { class: 'spin-controls' },
+          h('div', { class: 'spin-row' }, combo, spinBtn),
+          ready,
           h('p', { class: 'spin-help' }, 'Pick your name, then tap SPIN, tap the wheel, or flick it with your finger. Each member spins once.'))));
   }
 
@@ -1319,7 +1357,7 @@
       h('div', { class: 'result-name' }, fullName(receiver)),
       h('p', { class: 'result-sub' }, `${receiver.mainGroup} • ${subgroupName(receiver.subgroupId)}`),
       h('button', { class: 'btn btn-primary btn-block btn-lg', onClick: () => entry.close() }, 'Close'));
-    entry = openOverlay(content, { onClose: () => Store.remove(STORAGE_KEYS.PENDING_REVEAL) });
+    entry = openOverlay(content, { panelClass: 'panel-result', onClose: () => Store.remove(STORAGE_KEYS.PENDING_REVEAL) });
     requestAnimationFrame(() => runConfetti(confetti));
   }
 
@@ -2057,17 +2095,46 @@
     if (combo && combo.__close && !e.target.closest('.combo')) combo.__close();
   });
 
-  // Redraw the wheel at the right size after rotating the phone.
+  // Size the app to the part of the screen that is actually visible. Mobile browsers
+  // (Chrome/Safari on iPad and phones) report a taller height than you can see while their
+  // toolbars or the keyboard are showing, which pushed the selector below the visible area.
+  // visualViewport is the visible area; --app-h is used by .shell in the CSS.
+  function syncViewport() {
+    const vv = window.visualViewport;
+    if (vv && vv.scale > 1.01) return; // user is pinch-zoomed: leave the layout alone
+    const h = Math.round(vv ? vv.height : window.innerHeight);
+    const top = Math.round(vv ? vv.offsetTop : 0);
+    const root = document.documentElement.style;
+    root.setProperty('--app-h', h + 'px');
+    root.setProperty('--app-top', top + 'px'); // follows Safari when it shifts the page for the keyboard
+  }
+  function refitWheel() {
+    const wrap = document.querySelector('.wheel-wrap');
+    if (wrap && wrap.__fit && !state.spin.spinning) wrap.__fit();
+  }
+  syncViewport();
+
+  // Rotation / toolbar / keyboard changes.
   let resizeTimer = null;
-  window.addEventListener('resize', () => {
+  const onViewportChange = () => {
+    syncViewport();
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
+      syncViewport();
       const active = document.activeElement;
       const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
-      // The keyboard opening also resizes the view. Don't re-render while typing.
-      if (state.tab === 'spin' && !state.spin.spinning && !typing) render();
-    }, 200);
-  });
+      if (state.tab !== 'spin' || state.spin.spinning) return;
+      // While typing (keyboard open) only resize the wheel, so the text box keeps focus and
+      // moves up above the keyboard. Otherwise redraw the Spin screen for the new size.
+      if (typing) refitWheel(); else render();
+    }, 150);
+  };
+  window.addEventListener('resize', onViewportChange);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', onViewportChange);
+    window.visualViewport.addEventListener('scroll', syncViewport);
+  }
+  window.addEventListener('orientationchange', () => setTimeout(onViewportChange, 300));
 
   /** Called by the Android back button. Returns true when the app handled it. */
   function handleBack() {
